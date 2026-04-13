@@ -1,0 +1,402 @@
+{% comment %}
+  Countdown Timer App Block
+  All appearance customization is handled via Shopify Theme Editor schema settings.
+{% endcomment %}
+
+{% style %}
+  .cdt-wrapper {
+    display: flex;
+    flex-direction: column;
+    align-items: {{ block.settings.alignment }};
+    padding: {{ block.settings.padding_top }}px 16px {{ block.settings.padding_bottom }}px;
+    background-color: {{ block.settings.bg_color }};
+    font-family: inherit;
+    min-height: 0;
+    contain: layout style;
+    border: 1px solid {{ block.settings.border_color }};
+    border-radius: {{ block.settings.wrapper_border_radius }}px;
+  }
+
+  .cdt-title {
+    color: {{ block.settings.title_color }};
+    font-size: {{ block.settings.title_size }}px;
+    font-weight: 700;
+    margin: 0 0 12px;
+    line-height: 1.2;
+  }
+
+  .cdt-title-hidden {
+    display: none;
+  }
+
+  .cdt-digits {
+    display: flex;
+    gap: 12px;
+    margin-bottom: 0;
+  }
+
+  .cdt-digit-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-width: 56px;
+    padding: 10px 8px;
+    background-color: {{ block.settings.digit_bg }};
+    border-radius: {{ block.settings.border_radius }}px;
+  }
+
+  .cdt-digit-num {
+    font-size: {{ block.settings.digit_size }}px;
+    font-weight: 700;
+    color: {{ block.settings.digit_color }};
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cdt-digit-label {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: {{ block.settings.label_color }};
+    margin-top: 4px;
+  }
+
+  .cdt-hidden {
+    display: none !important;
+  }
+{% endstyle %}
+
+<div
+  class="cdt-wrapper cdt-hidden"
+  id="cdt-block-{{ block.id }}"
+  data-shop="{{ shop.permanent_domain }}"
+  data-product-id="{{ product.id | default: '' }}"
+  data-product-handle="{{ product.handle | default: '' }}"
+  data-collection-id="{{ collection.id | default: '' }}"
+  data-collection-handle="{{ collection.handle | default: '' }}"
+>
+  <p class="cdt-title{% unless block.settings.show_title %} cdt-title-hidden{% endunless %}" id="cdt-title-{{ block.id }}"></p>
+
+  <div class="cdt-digits">
+    <div class="cdt-digit-box">
+      <span class="cdt-digit-num" id="cdt-days-{{ block.id }}">00</span>
+      <span class="cdt-digit-label">Days</span>
+    </div>
+    <div class="cdt-digit-box">
+      <span class="cdt-digit-num" id="cdt-hours-{{ block.id }}">00</span>
+      <span class="cdt-digit-label">Hours</span>
+    </div>
+    <div class="cdt-digit-box">
+      <span class="cdt-digit-num" id="cdt-mins-{{ block.id }}">00</span>
+      <span class="cdt-digit-label">Mins</span>
+    </div>
+    <div class="cdt-digit-box">
+      <span class="cdt-digit-num" id="cdt-secs-{{ block.id }}">00</span>
+      <span class="cdt-digit-label">Secs</span>
+    </div>
+  </div>
+</div>
+
+<script>
+  (function () {
+    var blockId = "{{ block.id }}";
+    var wrapper = document.getElementById("cdt-block-" + blockId);
+    if (!wrapper) return;
+
+    var shop = wrapper.dataset.shop;
+    if (!shop) return;
+
+    // Use Shopify App Proxy — requests to /apps/countdown/ are proxied to app backend
+    var apiBase = "/apps/countdown";
+
+    // Elements
+    var elTitle = document.getElementById("cdt-title-" + blockId);
+    var elDays = document.getElementById("cdt-days-" + blockId);
+    var elHours = document.getElementById("cdt-hours-" + blockId);
+    var elMins = document.getElementById("cdt-mins-" + blockId);
+    var elSecs = document.getElementById("cdt-secs-" + blockId);
+    var timerId = null;
+    var interval = null;
+
+    // Pad number
+    function pad(n) {
+      return n < 10 ? "0" + n : String(n);
+    }
+
+    function tick(endTime) {
+      var now = Date.now();
+      var diff = Math.max(0, endTime - now);
+
+      if (diff <= 0) {
+        wrapper.classList.add("cdt-hidden");
+        if (interval) clearInterval(interval);
+        return;
+      }
+
+      var totalSec = Math.floor(diff / 1000);
+      var d = Math.floor(totalSec / 86400);
+      var h = Math.floor((totalSec % 86400) / 3600);
+      var m = Math.floor((totalSec % 3600) / 60);
+      var s = totalSec % 60;
+
+      elDays.textContent = pad(d);
+      elHours.textContent = pad(h);
+      elMins.textContent = pad(m);
+      elSecs.textContent = pad(s);
+    }
+
+    function track(event) {
+      if (!timerId) return;
+      try {
+        navigator.sendBeacon(
+          apiBase + "/api/timers/storefront/track",
+          new Blob(
+            [JSON.stringify({ shop: shop, timerId: timerId, event: event })],
+            { type: "application/json" }
+          )
+        );
+      } catch (e) {
+        /* silent */
+      }
+    }
+
+    function matchesTargeting(timer) {
+      if (typeof Shopify !== "undefined" && Shopify.designMode) {
+        return true;
+      }
+
+      if (!timer.targeting || timer.targeting.type === "all") {
+        return true;
+      }
+
+      var targetType = timer.targeting.type;
+      var targetIds = timer.targeting.ids || [];
+
+      if (targetIds.length === 0) {
+        return true;
+      }
+
+      var currentId = null;
+      if (targetType === "products") {
+        currentId = wrapper.dataset.productId;
+      } else if (targetType === "collections") {
+        currentId = wrapper.dataset.collectionId;
+      }
+
+      if (!currentId) {
+        return false;
+      }
+
+      // Extract numeric ID from GID (gid://shopify/Product/123456 -> 123456)
+      var currentNumericId = currentId.split("/").pop();
+
+      var matches = targetIds.some(function (targetId) {
+        var targetNumericId = targetId.split("/").pop();
+        return targetNumericId === currentNumericId;
+      });
+
+      return matches;
+    }
+
+    function showDemo() {
+      if (typeof Shopify !== "undefined" && Shopify.designMode) {
+        elTitle.textContent = "Sale Ends Soon!";
+        elDays.textContent = "02";
+        elHours.textContent = "14";
+        elMins.textContent = "37";
+        elSecs.textContent = "09";
+        wrapper.classList.remove("cdt-hidden");
+      }
+    }
+
+    fetch(apiBase + "/api/timers/storefront/active?shop=" + encodeURIComponent(shop))
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (!data || !data.timer) {
+          showDemo();
+          return;
+        }
+        var timer = data.timer;
+
+        if (!matchesTargeting(timer)) {
+          return;
+        }
+
+        timerId = timer._id;
+
+        var endTime;
+        if (timer.type === "fixed") {
+          endTime = new Date(timer.endDate).getTime();
+          if (endTime <= Date.now()) { showDemo(); return; }
+        } else {
+          var storageKey = "cdt_ev_" + timer._id;
+          var stored = localStorage.getItem(storageKey);
+          if (stored) {
+            endTime = Number(stored);
+          } else {
+            endTime = Date.now() + timer.durationMinutes * 60 * 1000;
+            localStorage.setItem(storageKey, String(endTime));
+          }
+          if (endTime <= Date.now()) { showDemo(); return; }
+        }
+
+        elTitle.textContent = timer.title || "";
+
+        wrapper.classList.remove("cdt-hidden");
+
+        tick(endTime);
+        interval = setInterval(function () {
+          tick(endTime);
+        }, 1000);
+
+        track("impression");
+
+        document.addEventListener("click", function (e) {
+          var btn = e.target.closest(
+            "button[name='add'], .shopify-payment-button button, " +
+            "[data-action='add-to-cart'], form[action*='/cart/add'] button[type='submit']"
+          );
+          if (btn) track("addToCartClick");
+        });
+      })
+      .catch(function () {
+        showDemo();
+      });
+  })();
+</script>
+
+{% schema %}
+{
+  "name": "Countdown Timer",
+  "target": "section",
+  "settings": [
+    {
+      "type": "header",
+      "content": "Layout"
+    },
+    {
+      "type": "select",
+      "id": "alignment",
+      "label": "Alignment",
+      "options": [
+        { "value": "flex-start", "label": "Left" },
+        { "value": "center", "label": "Center" },
+        { "value": "flex-end", "label": "Right" }
+      ],
+      "default": "center"
+    },
+    {
+      "type": "range",
+      "id": "padding_top",
+      "label": "Top Padding",
+      "min": 0,
+      "max": 80,
+      "step": 4,
+      "unit": "px",
+      "default": 24
+    },
+    {
+      "type": "range",
+      "id": "padding_bottom",
+      "label": "Bottom Padding",
+      "min": 0,
+      "max": 80,
+      "step": 4,
+      "unit": "px",
+      "default": 24
+    },
+    {
+      "type": "header",
+      "content": "Colors"
+    },
+    {
+      "type": "color",
+      "id": "bg_color",
+      "label": "Background Color",
+      "default": "#1a1a2e"
+    },
+    {
+      "type": "color",
+      "id": "title_color",
+      "label": "Title Color",
+      "default": "#ffffff"
+    },
+    {
+      "type": "color",
+      "id": "digit_bg",
+      "label": "Digit Box Background",
+      "default": "#16213e"
+    },
+    {
+      "type": "color",
+      "id": "digit_color",
+      "label": "Digit Number Color",
+      "default": "#e94560"
+    },
+    {
+      "type": "color",
+      "id": "label_color",
+      "label": "Digit Label Color",
+      "default": "#a0a0b0"
+    },
+    {
+      "type": "header",
+      "content": "Typography"
+    },
+    {
+      "type": "range",
+      "id": "title_size",
+      "label": "Title Font Size",
+      "min": 14,
+      "max": 40,
+      "step": 1,
+      "unit": "px",
+      "default": 22
+    },
+    {
+      "type": "checkbox",
+      "id": "show_title",
+      "label": "Show title",
+      "default": true
+    },
+    {
+      "type": "range",
+      "id": "digit_size",
+      "label": "Digit Font Size",
+      "min": 18,
+      "max": 56,
+      "step": 1,
+      "unit": "px",
+      "default": 32
+    },
+    {
+      "type": "header",
+      "content": "Container"
+    },
+    {
+      "type": "range",
+      "id": "wrapper_border_radius",
+      "label": "Container Corner Radius",
+      "min": 0,
+      "max": 24,
+      "step": 1,
+      "unit": "px",
+      "default": 12
+    },
+    {
+      "type": "header",
+      "content": "Digit Boxes"
+    },
+    {
+      "type": "range",
+      "id": "border_radius",
+      "label": "Digit Box Corner Radius",
+      "min": 0,
+      "max": 20,
+      "step": 1,
+      "unit": "px",
+      "default": 8
+    }
+  ]
+}
+{% endschema %}

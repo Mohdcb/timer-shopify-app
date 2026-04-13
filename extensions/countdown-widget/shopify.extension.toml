@@ -1,0 +1,14 @@
+api_version = "2024-04"
+
+[[extensions]]
+name = "Countdown Timer Widget"
+handle = "countdown-widget"
+uid = "95e06442-b9d7-2354-b616-9b48a5c0ac72402aabf1"
+type = "theme"
+
+  [extensions.capabilities]
+  block = true
+
+  [[extensions.targeting]]
+  module = "./blocks/countdown-timer.liquid"
+  target = "section"
